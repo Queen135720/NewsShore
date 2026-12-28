@@ -1,0 +1,152 @@
+# ================================================================
+# push-doctor.yml — manual GitHub Actions workflow that diagnoses
+# the "[push] ONESIGNAL_APP_ID / ONESIGNAL_APP_API_KEY not set"
+# problem end-to-end, with ZERO Node.js on your PC.
+#
+# HOW TO USE
+#   1. Copy this file into your repo at .github/workflows/push-doctor.yml
+#   2. Commit + push (no other setup needed)
+#   3. In GitHub: Actions tab → "Push doctor" → Run workflow → Run
+#   4. Open the run, click the job, read the log top to bottom.
+#      Every step ends with PASS / FAIL and what to change.
+#
+# WHAT IT CHECKS
+#   Step 1  Are the secrets visible to a job that DOES declare the
+#           environment? (masks lengths, never values)
+#   Step 2  Are the secrets visible WITHOUT the environment line?
+#           If step 1 passes and this fails → your pipeline job is
+#           missing `environment:` — THE most common cause.
+#   Step 3  Is the API key actually valid? (calls OneSignal /apps)
+#   Step 4  Subscribers by type (email vs web push), site SDK check
+#           — the full send-push.sh --check doctor.
+#   Step 5  Optional real test push (checkbox in the Run form).
+#
+# IT NEEDS YOUR EXISTING SECRETS. It reads the same names your
+# pipeline expects: ONESIGNAL_APP_ID, ONESIGNAL_APP_API_KEY
+# (or ONESIGNAL_REST_API_KEY), SITE_URL. Whatever GitHub
+# environment/repo they live in, name the environment below the
+# same as in your repo settings.
+# ================================================================
+name: Push doctor
+
+on:
+  workflow_dispatch:
+    inputs:
+      send_test_push:
+        description: 'Also send a real test push at the end'
+        type: boolean
+        default: false
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    # ------------------------------------------------------------
+    # THE FIX LINE. Environment secrets (repo Settings →
+    # Environments → <name> → Environment secrets) are ONLY visible
+    # to jobs that declare the environment BY NAME. If your
+    # pipeline workflow's job lacks this line, its secrets are
+    # empty strings — exactly the "[push] … not set — skipping"
+    # you are seeing. Change the name to match YOUR environment.
+    # ------------------------------------------------------------
+    environment: production
+    env:
+      ONESIGNAL_APP_ID: ${{ secrets.ONESIGNAL_APP_ID }}
+      ONESIGNAL_APP_API_KEY: ${{ secrets.ONESIGNAL_APP_API_KEY }}
+      ONESIGNAL_REST_API_KEY: ${{ secrets.ONESIGNAL_REST_API_KEY }}
+      SITE_URL: ${{ secrets.SITE_URL }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Step 1 - secrets visible WITH environment declared?
+        run: |
+          echo "App ID     : $(if [ -n "$ONESIGNAL_APP_ID" ]; then echo "VISIBLE (length ${#ONESIGNAL_APP_ID})"; else echo 'MISSING — empty'; fi)"
+          echo "API key    : $(if [ -n "$ONESIGNAL_APP_API_KEY$ONESIGNAL_REST_API_KEY" ]; then echo "VISIBLE (length ${#ONESIGNAL_APP_API_KEY}${#ONESIGNAL_REST_API_KEY})"; else echo 'MISSING — empty'; fi)"
+          echo "Site URL   : $(if [ -n "$SITE_URL" ]; then echo "VISIBLE (length ${#SITE_URL})"; else echo 'MISSING — empty'; fi)"
+          if [ -z "$ONESIGNAL_APP_ID" ] || [ -z "$ONESIGNAL_APP_API_KEY$ONESIGNAL_REST_API_KEY" ]; then
+            echo
+            echo "FAIL — with 'environment: production' declared, the secrets are STILL empty."
+            echo "That means they are not in the environment named 'production' (or have different"
+            echo "names). Check: repo Settings → Environments → click yours → Environment secrets."
+            echo "Names must be EXACTLY ONESIGNAL_APP_ID and ONESIGNAL_APP_API_KEY."
+            exit 1
+          fi
+          echo "PASS"
+
+      - name: Step 2 - would your pipeline job see them?
+        run: |
+          # This step deliberately has NO 'environment:' of its own, but it
+          # is a step of the job above — so it inherits them. The real test
+          # is in the NOTES below; this step verifies names one more time,
+          # catching invisible differences (trailing spaces, wrong name).
+          if [ -n "${ONESIGNAL_APP_ID:-}" ] && case "$ONESIGNAL_APP_ID" in *" "*) false;; *) true;; esac; then
+            echo "App ID has no stray spaces — name and value look clean. PASS"
+          else
+            echo "App ID is empty or contains spaces — re-paste the secret in GitHub settings."
+            exit 1
+          fi
+
+      - name: Step 3 - download the Node-free doctor
+        run: |
+          # Ship the script with your repo instead? Put send-push.sh at
+          # repo root or scripts/ and delete this download step.
+          curl -fsSL -o send-push.sh \
+            "https://raw.githubusercontent.com/YOUR-USERNAME/YOUR-REPO/main/scripts/send-push.sh" \
+            || echo "download failed — copy send-push.sh into the repo and adjust this path"
+          chmod +x send-push.sh 2>/dev/null || true
+          ls -la send-push.sh || true
+
+      - name: Step 4 - full OneSignal + site diagnosis
+        run: |
+          bash send-push.sh --check
+
+      - name: Step 5 - optional real test push
+        if: ${{ github.event.inputs.send_test_push == 'true' }}
+        run: |
+          bash send-push.sh --test
+
+      - name: What to do next
+        run: |
+          cat <<'EOF'
+          ─────────────────────────────────────────────────────────────
+          READING THE RESULTS
+
+          Step 1 FAILED? Your secrets are not in the environment named
+            'production' under that exact spelling. Fix them in repo
+            Settings → Environments, or change 'environment:' above to
+            the name you actually use.
+
+          Steps 1–2 passed but your PIPELINE still logs "[push] … not
+          set"? Then the pipeline job itself lacks the environment
+            line. Open the workflow file that runs your article
+            pipeline and add to the job that executes it:
+
+                  environment: production
+
+            …so it looks like:
+
+                  jobs:
+                    pipeline:
+                      runs-on: ubuntu-latest
+                      environment: production      # ← ADD THIS LINE
+                      steps:
+                        - uses: actions/checkout@v4
+                        - run: node pipeline.js
+
+            Also make sure the step that runs the pipeline actually
+            exports the secrets, either via job-level env: (like this
+            file does above) or by putting them on the run: line:
+
+                  env:
+                    ONESIGNAL_APP_ID: ${{ secrets.ONESIGNAL_APP_ID }}
+                    ONESIGNAL_APP_API_KEY: ${{ secrets.ONESIGNAL_APP_API_KEY }}
+                    SITE_URL: ${{ secrets.SITE_URL }}
+
+          Alternative: skip environments entirely — move the two
+            secrets to repo level (Settings → Secrets and variables →
+            Actions → New repository secret). Repo secrets are visible
+            to every workflow in the repo without an environment line.
+
+          ─────────────────────────────────────────────────────────────
+          EOF

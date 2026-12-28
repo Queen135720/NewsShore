@@ -18,6 +18,7 @@ jobs:
   run-pipeline:
     timeout-minutes: 8
     runs-on: ubuntu-latest
+    environment: production
     defaults:
       run:
         working-directory: pipeline   # <-- runs everything from inside the pipeline/ folder
